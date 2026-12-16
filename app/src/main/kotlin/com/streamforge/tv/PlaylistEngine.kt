@@ -1,4 +1,4 @@
-package com.streamforge.tv
+﻿package com.streamforge.tv
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,6 +9,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
@@ -53,7 +54,7 @@ object PlaylistEngine {
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body ?: error("Boş yanıt")
+                val body = resp.body ?: error("Bos yanit")
                 val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
                 val channels = ArrayList<TvChannel>(4096)
@@ -94,7 +95,7 @@ object PlaylistEngine {
                         pendingTvgId = null
                     }
                 }
-                if (channels.isEmpty()) error("Listede kanal bulunamadı")
+                if (channels.isEmpty()) error("Kanal bulunamadi")
                 channels
             }
         }
@@ -105,7 +106,7 @@ object PlaylistEngine {
             val req = Request.Builder().url(epgUrl.trim()).build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
-                val rawStream = resp.body?.byteStream() ?: error("Boş EPG")
+                val rawStream = resp.body?.byteStream() ?: error("Bos EPG")
                 val inputStream = if (epgUrl.endsWith(".gz", ignoreCase = true)) {
                     GZIPInputStream(rawStream)
                 } else {
