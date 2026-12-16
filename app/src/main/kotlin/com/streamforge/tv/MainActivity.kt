@@ -99,7 +99,7 @@ fun StreamForgeFullApp() {
     var savedM3uUrl by remember { mutableStateOf(prefs.getString("saved_m3u_url", "").orEmpty()) }
     var savedEpgUrl by remember { mutableStateOf(prefs.getString("saved_epg_url", "").orEmpty()) }
     var favoriteIds by remember { mutableStateOf(prefs.getStringSet("fav_ids", emptySet()).orEmpty()) }
-    var bufferMinutes by remember { mutableIntStateOf(prefs.getInt("timeshift_minutes", 15)) }
+    var bufferMinutes by remember { mutableStateOf(prefs.getInt("timeshift_minutes", 15)) }
 
     var allItems by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
     var epgMap by remember { mutableStateOf>>(emptyMap()) }
@@ -292,7 +292,7 @@ fun StreamForgeFullApp() {
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MainTab.entries, key = { it.name }) { tab ->
+                    items(MainTab.values()) { tab ->
                         TvCardButton(
                             onClick = { activeTab = tab; selectedGroup = "Tumu" },
                             containerColor = if (tab == activeTab) Color(0xFF2563EB) else Color(0xFF1E293B)
@@ -320,7 +320,7 @@ fun StreamForgeFullApp() {
                     }
                 } else {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(groups, key = { it }) { grp ->
+                        items(groups) { grp ->
                             TvCardButton(
                                 onClick = { selectedGroup = grp },
                                 containerColor = if (grp == selectedGroup) Color(0xFF1D4ED8) else Color(0xFF1E293B)
@@ -335,7 +335,7 @@ fun StreamForgeFullApp() {
                     } else {
                         val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                            items(filteredItems, key = { it.id }) { ch ->
+                            items(filteredItems) { ch ->
                                 val isPlayingNow = ch.id == activeChannel?.id
                                 val isFav = favoriteIds.contains(ch.id)
                                 val programs = ch.tvgId?.let { epgMap[it] }.orEmpty()
