@@ -2,8 +2,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.ksp)
-    alias(libs.plugins.hilt)
 }
 android {
     namespace = "com.streamforge.tv"
@@ -12,8 +10,8 @@ android {
         applicationId = "com.streamforge.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.0-full"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -23,23 +21,20 @@ android {
     buildFeatures { compose = true }
 }
 dependencies {
-    implementation(project(":core:domain"))
-    implementation(project(":core:player"))
-    implementation(project(":core:network"))
-    implementation(project(":core:security"))
-    implementation(project(":data:db"))
-    implementation(project(":data:parser"))
-    implementation(project(":data:tmdb"))
-    implementation(project(":feature:live"))
-    implementation(project(":feature:epg"))
-    implementation(project(":feature:vod"))
-    implementation(project(":feature:dvr"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation(libs.tv.material)
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.hls)
+    implementation(libs.media3.dash)
+    implementation(libs.media3.okhttp)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation("com.google.zxing:core:3.5.3")
 }
