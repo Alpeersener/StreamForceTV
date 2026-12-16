@@ -1,4 +1,4 @@
-﻿package com.streamforge.tv
+package com.streamforge.tv
 
 import android.content.Context
 import android.os.Bundle
@@ -138,8 +138,9 @@ fun StreamForgeFullApp() {
             .followRedirects(true)
             .build()
         val dsFactory = OkHttpDataSource.Factory(okHttp).setUserAgent("StreamForgeTV/1.0 (AndroidTV)")
+        val safeMins = bufferMinutes.value.coerceIn(1, 30)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, (bufferMinutes.value.coerceIn(1, 30) * 60_000), 1_000, 2_000)
+            .setBufferDurationsMs(15_000, safeMins * 60_000, 1_000, 2_000)
             .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
@@ -282,7 +283,9 @@ fun StreamForgeFullApp() {
         activeChannel.value?.let { current ->
             val nowProg = remember(current, epgMap.value) {
                 val now = System.currentTimeMillis()
-                current.tvgId?.let { id -> epgMap.value[id]?.firstOrNull { now in it.startMillis..it.endMillis }?.title }
+                current.tvgId?.let { id ->
+                    epgMap.value[id]?.firstOrNull { p -> p.startMillis <= now && now <= p.endMillis }?.title
+                }
             }
             Row(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp)
