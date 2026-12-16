@@ -10,8 +10,8 @@ android {
         applicationId = "com.streamforge.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0-full"
+        versionCode = 3
+        versionName = "1.0.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -28,7 +28,6 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation(libs.tv.material)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.hls)
