@@ -1,4 +1,4 @@
-﻿package com.streamforge.tv
+package com.streamforge.tv
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,10 +9,8 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPInputStream
 
 enum class ContentType { LIVE, MOVIE, SERIES }
 
@@ -41,8 +39,10 @@ object PlaylistEngine {
 
     fun buildXtreamM3uUrl(server: String, user: String, pass: String): String {
         val cleanHost = server.trim().trimEnd('/')
-        val base = if (cleanHost.startsWith("http")) cleanHost else "http://$cleanHost"
-        return "$base/get.php?username=${user.trim()}&password=${pass.trim()}&type=m3u_plus&output=ts"
+        val prefix = if (cleanHost.startsWith("http")) cleanHost else "http://$cleanHost"
+        val u = user.trim()
+        val p = pass.trim()
+        return "$prefix/get.php?username=$u&password=$p&type=m3u_plus&output=ts"
     }
 
     suspend fun loadM3uFromUrl(url: String): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
@@ -106,16 +106,11 @@ object PlaylistEngine {
             val req = Request.Builder().url(epgUrl.trim()).build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
-                val rawStream = resp.body?.byteStream() ?: error("Bos EPG")
-                val inputStream = if (epgUrl.endsWith(".gz", ignoreCase = true)) {
-                    GZIPInputStream(rawStream)
-                } else {
-                    rawStream
-                }
+                val stream = resp.body?.byteStream() ?: error("Bos EPG")
 
                 val factory = XmlPullParserFactory.newInstance()
                 val parser = factory.newPullParser()
-                parser.setInput(inputStream, "UTF-8")
+                parser.setInput(stream, "UTF-8")
 
                 val map = HashMap<String, MutableList<EpgItem>>()
                 val sdf = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US)
@@ -167,11 +162,12 @@ object PlaylistEngine {
     }
 
     private fun extractAttr(line: String, key: String): String? {
-        val marker = "$key=\""
+        val quote = '"'
+        val marker = "$key=$quote"
         val start = line.indexOf(marker, ignoreCase = true)
         if (start < 0) return null
         val valStart = start + marker.length
-        val end = line.indexOf('"', valStart)
+        val end = line.indexOf(quote, valStart)
         return if (end > valStart) line.substring(valStart, end) else null
     }
 }
