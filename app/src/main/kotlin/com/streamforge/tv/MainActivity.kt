@@ -7,7 +7,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -46,7 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -65,8 +63,15 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,6 +83,170 @@ enum class MainTab(val title: String) {
     MOVIES("Filmler"),
     SERIES("Diziler"),
     SETTINGS("Ayarlar")
+}
+
+enum class ContentType {
+    LIVE,
+    MOVIE,
+    SERIES
+}
+
+data class TvChannel(
+    val id: String,
+    val name: String,
+    val group: String,
+    val streamUrl: String,
+    val tvgId: String? = null,
+    val contentType: ContentType = ContentType.LIVE
+)
+
+data class EpgItem(
+    val channelId: String,
+    val title: String,
+    val startMillis: Long,
+    val endMillis: Long
+)
+
+object StreamPlaylistHelper {
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    fun buildXtreamM3uUrl(server: String, user: String, pass: String): String {
+        val cleanHost = server.trim().trimEnd('/')
+        val prefix = if (cleanHost.startsWith("http")) cleanHost else "http://$cleanHost"
+        val u = user.trim()
+        val p = pass.trim()
+        return "$prefix/get.php?username=$u&password=$p&type=m3u_plus&output=ts"
+    }
+
+    suspend fun loadM3uFromUrl(url: String): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url.trim())
+                .header("User-Agent", "StreamForgeTV/1.0 (AndroidTV)")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body ?: error("Bos yanit")
+                val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+
+                val channels = ArrayList<TvChannel>(4096)
+                var pendingName: String? = null
+                var pendingGroup = "Genel"
+                var pendingTvgId: String? = null
+                var index = 0
+
+                reader.forEachLine { raw ->
+                    val line = raw.trim()
+                    if (line.isEmpty() || line.startsWith("#EXTM3U")) return@forEachLine
+
+                    if (line.startsWith("#EXTINF:")) {
+                        pendingGroup = extractAttr(line, "group-title")?.ifBlank { null } ?: "Genel"
+                        pendingTvgId = extractAttr(line, "tvg-id")?.ifBlank { null }
+                        val commaIdx = line.lastIndexOf(',')
+                        pendingName = if (commaIdx >= 0 && commaIdx < line.lastIndex) {
+                            line.substring(commaIdx + 1).trim()
+                        } else {
+                            extractAttr(line, "tvg-name") ?: "Kanal ${index + 1}"
+                        }
+                    } else if (!line.startsWith("#")) {
+                        val chName = pendingName?.ifBlank { null } ?: "Kanal ${index + 1}"
+                        index++
+                        val type = classifyContent(line, pendingGroup)
+                        channels.add(
+                            TvChannel(
+                                id = "ch_$index",
+                                name = chName,
+                                group = pendingGroup,
+                                streamUrl = line,
+                                tvgId = pendingTvgId,
+                                contentType = type
+                            )
+                        )
+                        pendingName = null
+                        pendingGroup = "Genel"
+                        pendingTvgId = null
+                    }
+                }
+                if (channels.isEmpty()) error("Kanal bulunamadi")
+                channels
+            }
+        }
+    }
+
+    suspend fun loadXmltvEpg(sourceUrl: String): Result>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url(sourceUrl.trim()).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
+                val stream = resp.body?.byteStream() ?: error("Bos EPG")
+
+                val factory = XmlPullParserFactory.newInstance()
+                val parser = factory.newPullParser()
+                parser.setInput(stream, "UTF-8")
+
+                val map = HashMap<String, MutableList<EpgItem>>()
+                val sdf = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US)
+                var eventType = parser.eventType
+                var curCh = ""
+                var curStart = 0L
+                var curEnd = 0L
+                var curTitle = ""
+
+                while (eventType != XmlPullParser.END_DOCUMENT) {
+                    if (eventType == XmlPullParser.START_TAG) {
+                        when (parser.name) {
+                            "programme" -> {
+                                curCh = parser.getAttributeValue(null, "channel").orEmpty()
+                                curStart = parseXmltvDate(parser.getAttributeValue(null, "start"), sdf)
+                                curEnd = parseXmltvDate(parser.getAttributeValue(null, "stop"), sdf)
+                                curTitle = ""
+                            }
+                            "title" -> curTitle = parser.nextText().orEmpty()
+                        }
+                    } else if (eventType == XmlPullParser.END_TAG && parser.name == "programme") {
+                        if (curCh.isNotBlank() && curTitle.isNotBlank()) {
+                            map.getOrPut(curCh) { mutableListOf() }.add(
+                                EpgItem(curCh, curTitle, curStart, curEnd)
+                            )
+                        }
+                    }
+                    eventType = parser.next()
+                }
+                map
+            }
+        }
+    }
+
+    private fun parseXmltvDate(raw: String?, sdf: SimpleDateFormat): Long {
+        if (raw.isNullOrBlank()) return 0L
+        return runCatching { sdf.parse(raw.trim())?.time ?: 0L }.getOrDefault(0L)
+    }
+
+    private fun classifyContent(url: String, group: String): ContentType {
+        val lowerUrl = url.lowercase()
+        val lowerGrp = group.lowercase()
+        return when {
+            lowerUrl.contains("/series/") || lowerGrp.contains("dizi") || lowerGrp.contains("series") -> ContentType.SERIES
+            lowerUrl.contains("/movie/") || lowerUrl.endsWith(".mp4") || lowerUrl.endsWith(".mkv") ||
+                lowerGrp.contains("film") || lowerGrp.contains("vod") || lowerGrp.contains("sinema") -> ContentType.MOVIE
+            else -> ContentType.LIVE
+        }
+    }
+
+    private fun extractAttr(line: String, key: String): String? {
+        val quote = '"'
+        val marker = "$key=$quote"
+        val start = line.indexOf(marker, ignoreCase = true)
+        if (start < 0) return null
+        val valStart = start + marker.length
+        val end = line.indexOf(quote, valStart)
+        return if (end > valStart) line.substring(valStart, end) else null
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -121,8 +290,8 @@ fun StreamForgeFullApp() {
     val favoriteIds = remember { mutableStateOf(prefs.getStringSet("fav_ids", emptySet()).orEmpty()) }
     val bufferMinutes = remember { mutableStateOf(prefs.getInt("timeshift_minutes", 15)) }
 
-    val allItems = remember { mutableStateOf<List<TvChannel>>(emptyList()) }
-    val epgMap = remember { mutableStateOf>>(emptyMap()) }
+    val allItems = remember { mutableStateOf(emptyList<TvChannel>()) }
+    val epgMap = remember { mutableStateOf(emptyMap<String, List<EpgItem>>()) }
     val activeTab = remember { mutableStateOf(MainTab.LIVE) }
     val selectedGroup = remember { mutableStateOf("Tumu") }
     val activeChannel = remember { mutableStateOf<TvChannel?>(null) }
@@ -181,7 +350,7 @@ fun StreamForgeFullApp() {
         scope.launch {
             isLoading.value = true
             statusMessage.value = "Liste indiriliyor..."
-            PlaylistEngine.loadM3uFromUrl(m3uUrl)
+            StreamPlaylistHelper.loadM3uFromUrl(m3uUrl)
                 .onSuccess { list ->
                     allItems.value = list
                     savedM3uUrl.value = m3uUrl
@@ -196,7 +365,7 @@ fun StreamForgeFullApp() {
             if (epgUrl.isNotBlank()) {
                 savedEpgUrl.value = epgUrl
                 prefs.edit().putString("saved_epg_url", epgUrl).apply()
-                PlaylistEngine.loadXmltvEpg(epgUrl).onSuccess { map -> epgMap.value = map }
+                StreamPlaylistHelper.loadXmltvEpg(epgUrl).onSuccess { map -> epgMap.value = map }
             }
             isLoading.value = false
         }
@@ -313,12 +482,12 @@ fun StreamForgeFullApp() {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("StreamForge TV", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                     Button(onClick = { isAddPlaylistOpen.value = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))) {
-                        Text("+ Liste / QR Ekle", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("+ Liste Ekle", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MainTab.values()) { tab ->
+                    items(MainTab.entries) { tab ->
                         TvCardButton(
                             onClick = { activeTab.value = tab; selectedGroup.value = "Tumu" },
                             containerColor = if (tab == activeTab.value) Color(0xFF2563EB) else Color(0xFF1E293B)
@@ -356,7 +525,7 @@ fun StreamForgeFullApp() {
 
                     if (filteredItems.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Button(onClick = { isAddPlaylistOpen.value = true }) { Text("Liste / QR Ekle") }
+                            Button(onClick = { isAddPlaylistOpen.value = true }) { Text("M3U / Xtream Ekle") }
                         }
                     } else {
                         val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -418,82 +587,59 @@ fun PlaylistSetupModal(
     onSubmit: (m3u: String, epg: String) -> Unit,
     onClose: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val m3uInput = remember { mutableStateOf(initialM3u) }
     val epgInput = remember { mutableStateOf(initialEpg) }
     val xtreamHost = remember { mutableStateOf("") }
     val xtreamUser = remember { mutableStateOf("") }
     val xtreamPass = remember { mutableStateOf("") }
 
-    val qrServer = remember {
-        LanQrPairingServer { receivedM3u, receivedEpg -> scope.launch { onSubmit(receivedM3u, receivedEpg) } }
-    }
-    val pairingUrl = remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(Unit) {
-        pairingUrl.value = qrServer.start(scope)
-        onDispose { qrServer.stop() }
-    }
-
     Box(modifier = Modifier.fillMaxSize().background(Color(0xEA050811)).padding(32.dp), contentAlignment = Alignment.Center) {
-        Row(
-            modifier = Modifier.fillMaxWidth(0.94f).background(Color(0xFF111827), RoundedCornerShape(16.dp)).padding(26.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp)
+        Column(
+            modifier = Modifier.widthIn(max = 780.dp).background(Color(0xFF111827), RoundedCornerShape(16.dp)).padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(0.4f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. Telefonla QR Okut", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                pairingUrl.value?.let { url ->
-                    val qrBitmap = remember(url) { LanQrPairingServer.generateQrBitmap(url) }
-                    Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR", modifier = Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
-                    Text("PIN: ${qrServer.pin}", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF60A5FA))
-                    Text(url, fontSize = 13.sp, color = Color(0xFF94A3B8))
-                } ?: Text("Ayni Wi-Fi agina baglanin", color = Color(0xFFFCA5A5))
+            Text("M3U / EPG veya Xtream Codes Ekle", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            OutlinedTextField(
+                value = m3uInput.value, onValueChange = { m3uInput.value = it },
+                label = { Text("M3U / M3U8 URL", color = Color(0xFF94A3B8)) }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+            )
+            OutlinedTextField(
+                value = epgInput.value, onValueChange = { epgInput.value = it },
+                label = { Text("XMLTV EPG URL (Istege Bagli)", color = Color(0xFF94A3B8)) }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+            )
+            Button(onClick = { onSubmit(m3uInput.value, epgInput.value) }, enabled = !isLoading && m3uInput.value.isNotBlank()) {
+                Text(if (isLoading) "Yukleniyor..." else "M3U & EPG Yukle", fontWeight = FontWeight.Bold)
             }
-
-            Column(modifier = Modifier.weight(0.6f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("2. M3U + EPG veya Xtream Codes", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = m3uInput.value, onValueChange = { m3uInput.value = it },
-                    label = { Text("M3U / M3U8 URL", color = Color(0xFF94A3B8)) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    value = xtreamHost.value, onValueChange = { xtreamHost.value = it },
+                    label = { Text("Xtream Sunucu", color = Color(0xFF94A3B8)) }, singleLine = true,
+                    modifier = Modifier.weight(1.4f),
                     colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
                 )
                 OutlinedTextField(
-                    value = epgInput.value, onValueChange = { epgInput.value = it },
-                    label = { Text("XMLTV EPG URL (Istege Bagli)", color = Color(0xFF94A3B8)) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    value = xtreamUser.value, onValueChange = { xtreamUser.value = it },
+                    label = { Text("Kullanici", color = Color(0xFF94A3B8)) }, singleLine = true,
+                    modifier = Modifier.weight(1f),
                     colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
                 )
-                Button(onClick = { onSubmit(m3uInput.value, epgInput.value) }, enabled = !isLoading && m3uInput.value.isNotBlank()) {
-                    Text(if (isLoading) "Yukleniyor..." else "M3U & EPG Yukle", fontWeight = FontWeight.Bold)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = xtreamHost.value, onValueChange = { xtreamHost.value = it },
-                        label = { Text("Xtream Sunucu", color = Color(0xFF94A3B8)) }, singleLine = true,
-                        modifier = Modifier.weight(1.4f),
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-                    )
-                    OutlinedTextField(
-                        value = xtreamUser.value, onValueChange = { xtreamUser.value = it },
-                        label = { Text("Kullanici", color = Color(0xFF94A3B8)) }, singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-                    )
-                    OutlinedTextField(
-                        value = xtreamPass.value, onValueChange = { xtreamPass.value = it },
-                        label = { Text("Sifre", color = Color(0xFF94A3B8)) }, singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = { onSubmit(PlaylistEngine.buildXtreamM3uUrl(xtreamHost.value, xtreamUser.value, xtreamPass.value), epgInput.value) },
-                        enabled = !isLoading && xtreamHost.value.isNotBlank() && xtreamUser.value.isNotBlank()
-                    ) { Text("Xtream Baglan", fontWeight = FontWeight.Bold) }
-                    Button(onClick = onClose) { Text("Kapat") }
-                }
+                OutlinedTextField(
+                    value = xtreamPass.value, onValueChange = { xtreamPass.value = it },
+                    label = { Text("Sifre", color = Color(0xFF94A3B8)) }, singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { onSubmit(StreamPlaylistHelper.buildXtreamM3uUrl(xtreamHost.value, xtreamUser.value, xtreamPass.value), epgInput.value) },
+                    enabled = !isLoading && xtreamHost.value.isNotBlank() && xtreamUser.value.isNotBlank()
+                ) { Text("Xtream Baglan", fontWeight = FontWeight.Bold) }
+                Button(onClick = onClose) { Text("Kapat") }
             }
         }
     }
